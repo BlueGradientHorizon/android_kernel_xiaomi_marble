@@ -4,6 +4,12 @@ on:
   push:
     branches: [melt_ci]
   workflow_dispatch:
+    inputs:
+      kernel_ref:
+        description: "Kernel tag/branch/commit to build (e.g. Melt-marble-v5.3); empty = melt_ci HEAD"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: write
@@ -23,6 +29,50 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: "melt_ci"
+
+      - name: Resolve build target
+        env:
+          INPUT_KERNEL_REF: ${{ inputs.kernel_ref }}
+        run: |
+          KERNEL_REF="${INPUT_KERNEL_REF:-}"
+          if [ -n "$KERNEL_REF" ] && git ls-remote --exit-code origin "refs/tags/$KERNEL_REF" >/dev/null 2>&1; then
+            RELEASE_TAG="$KERNEL_REF"
+            RELEASE_TITLE="$KERNEL_REF"
+            case "$KERNEL_REF" in
+              Melt-marble-*) PACKAGE_VERSION="${KERNEL_REF#Melt-marble-}" ;;
+              *) PACKAGE_VERSION="$KERNEL_REF" ;;
+            esac
+            echo "KERNEL_SOURCE_REF=$KERNEL_REF" >> $GITHUB_ENV
+            echo "KERNEL_IS_TAG=true" >> $GITHUB_ENV
+          else
+            echo "KERNEL_SOURCE_REF=${KERNEL_REF:-melt_ci}" >> $GITHUB_ENV
+            echo "KERNEL_IS_TAG=false" >> $GITHUB_ENV
+            RELEASE_TAG="melt-ci"
+            RELEASE_TITLE="Melt Kernel CI"
+            PACKAGE_VERSION="ci"
+          fi
+          echo "RELEASE_TAG=$RELEASE_TAG" >> $GITHUB_ENV
+          echo "RELEASE_TITLE=$RELEASE_TITLE" >> $GITHUB_ENV
+          echo "PACKAGE_VERSION=$PACKAGE_VERSION" >> $GITHUB_ENV
+          echo "RELEASE_ASSET=Melt-marble-${PACKAGE_VERSION}-multi.zip" >> $GITHUB_ENV
+
+      - name: Check out kernel source ref
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.kernel_ref != '' }}
+        env:
+          KERNEL_REF: ${{ inputs.kernel_ref }}
+        run: |
+          cp build_melt_ci.sh "$RUNNER_TEMP/build_melt_ci.sh"
+          if git ls-remote --exit-code origin "refs/tags/$KERNEL_REF" >/dev/null 2>&1; then
+            git fetch --depth=1 origin "refs/tags/$KERNEL_REF"
+          elif git ls-remote --exit-code origin "refs/heads/$KERNEL_REF" >/dev/null 2>&1; then
+            git fetch --depth=1 origin "refs/heads/$KERNEL_REF"
+          else
+            git fetch --depth=1 origin "$KERNEL_REF"
+          fi
+          git checkout --detach FETCH_HEAD
+          cp "$RUNNER_TEMP/build_melt_ci.sh" build_melt_ci.sh
+          chmod +x build_melt_ci.sh
+          git log -1 --oneline
 
       - name: Restore Slim LLVM
         id: slim-llvm-cache
@@ -434,13 +484,13 @@ jobs:
           cd ~/AnyKernel3
           sed -i "s|^VMLINUX_SYMVERS_FILE = .*|VMLINUX_SYMVERS_FILE = 'Image_vmlinux.symvers'|" make_package.py
           ls -l Image* _modules_hyperos/_vendor_boot_modules/modules.load* _modules_hyperos/_vendor_dlkm_modules/modules.load*
-          python3 ./make_package.py "ci"
+          python3 ./make_package.py "$PACKAGE_VERSION"
 
       - name: Upload AK3 package artifact
         uses: actions/upload-artifact@v7
         with:
-          name: Melt-Kernel-ci
-          path: ~/AnyKernel3/Melt-marble-ci-multi.zip
+          name: Melt-Kernel-${{ env.PACKAGE_VERSION }}
+          path: ~/AnyKernel3/${{ env.RELEASE_ASSET }}
           if-no-files-found: error
           archive: false
 
@@ -448,12 +498,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          ZIP="$HOME/AnyKernel3/Melt-marble-ci-multi.zip"
+          ZIP="$HOME/AnyKernel3/${RELEASE_ASSET}"
           test -f "$ZIP"
-          NOTES="Automated Melt kernel CI build from ${GITHUB_SHA} (${BUILD_DATE})."
-          if gh release view melt-ci --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload melt-ci "$ZIP" --repo "$GITHUB_REPOSITORY" --clobber
-            gh release edit melt-ci --repo "$GITHUB_REPOSITORY" --notes "$NOTES"
+          NOTES="Automated Melt kernel CI build from ${KERNEL_SOURCE_REF} (${BUILD_DATE})."
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$ZIP" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --title "$RELEASE_TITLE" --notes "$NOTES"
           else
-            gh release create melt-ci "$ZIP" --repo "$GITHUB_REPOSITORY" --title "Melt Kernel CI" --notes "$NOTES"
+            gh release create "$RELEASE_TAG" "$ZIP" --repo "$GITHUB_REPOSITORY" --title "$RELEASE_TITLE" --notes "$NOTES"
           fi
