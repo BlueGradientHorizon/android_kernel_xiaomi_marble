@@ -44,9 +44,11 @@ jobs:
             esac
             echo "KERNEL_SOURCE_REF=$KERNEL_REF" >> $GITHUB_ENV
             echo "KERNEL_IS_TAG=true" >> $GITHUB_ENV
+            echo "KERNEL_LOCALVERSION=-${PACKAGE_VERSION}" >> $GITHUB_ENV
           else
             echo "KERNEL_SOURCE_REF=${KERNEL_REF:-melt_ci}" >> $GITHUB_ENV
             echo "KERNEL_IS_TAG=false" >> $GITHUB_ENV
+            echo "KERNEL_LOCALVERSION=" >> $GITHUB_ENV
             RELEASE_TAG="melt-ci"
             RELEASE_TITLE="Melt Kernel CI"
             PACKAGE_VERSION="ci"
@@ -437,23 +439,19 @@ jobs:
                   return []
               return [line.strip() for line in path.read_text().splitlines() if line.strip()]
 
-          def generate_load(module_dir, stock_load, output_name, extra_order=()):
+          def generate_load(module_dir, stock_load, output_name, inserts=()):
               for dummy in module_dir.glob("dummy.ko"):
                   dummy.unlink()
               files = {p.name for p in module_dir.glob("*.ko")}
-              lines = []
-              seen = set()
-              for line in read_lines(stock_load):
-                  if line in files and line not in seen:
-                      lines.append(line)
-                      seen.add(line)
-              for line in extra_order:
-                  if line in files and line not in seen:
-                      lines.append(line)
-                      seen.add(line)
-              for line in sorted(files - seen):
-                  lines.append(line)
-                  seen.add(line)
+              # Keep the stock load order and duplicates; only drop modules
+              # that are not present in the package.
+              lines = [line for line in read_lines(stock_load) if line in files]
+              for anchor, additions in inserts:
+                  present = [line for line in additions if line in files and line not in lines]
+                  if not present:
+                      continue
+                  index = lines.index(anchor) if anchor in lines else len(lines)
+                  lines[index:index] = present
               if not lines:
                   raise SystemExit(f"No modules found in {module_dir}")
               (module_dir / output_name).write_text("\n".join(lines) + "\n")
@@ -461,20 +459,28 @@ jobs:
           vb = base / "_vendor_boot_modules"
           dlkm = base / "_vendor_dlkm_modules"
 
-          vb_extra = ("hdcp.ko", "kshrink_slabd.ko", "kshrink_lruvecd.ko")
-          generate_load(vb, meta / "vb.load", "modules.load", vb_extra)
-          generate_load(vb, meta / "vb.recovery", "modules.load.recovery", vb_extra)
+          vb_load_inserts = (
+              ("bootinfo.ko", ("kshrink_slabd.ko", "kshrink_lruvecd.ko")),
+          )
+          generate_load(vb, meta / "vb.load", "modules.load", vb_load_inserts)
+
+          vb_recovery_inserts = (
+              ("msm_sysstats.ko", ("kshrink_slabd.ko", "kshrink_lruvecd.ko")),
+              ("qseecom-mod.ko", ("hdcp.ko",)),
+          )
+          generate_load(vb, meta / "vb.recovery", "modules.load.recovery", vb_recovery_inserts)
           (vb / "modules.blocklist").write_text((meta / "vb.blocklist").read_text())
 
-          dlkm_extra = (
-              "vh_fs.ko",
-              "cfg80211.ko",
-              "mac80211.ko",
-              "hdcp.ko",
-              "coresight-clk-placeholder.ko",
-              "coresight-clk-amba-placeholder.ko",
+          dlkm_load_inserts = (
+              ("msm_show_resume_irq.ko", ("vh_fs.ko",)),
+              ("qseecom-mod.ko", ("hdcp.ko",)),
+              ("snd-usb-audio-qmi.ko", (
+                  "coresight-clk-placeholder.ko",
+                  "coresight-clk-amba-placeholder.ko",
+              )),
+              ("qrtr-smd.ko", ("cfg80211.ko", "mac80211.ko")),
           )
-          generate_load(dlkm, meta / "dlkm.load", "modules.load", dlkm_extra)
+          generate_load(dlkm, meta / "dlkm.load", "modules.load", dlkm_load_inserts)
           (dlkm / "modules.blocklist").write_text((meta / "dlkm.blocklist").read_text())
           (dlkm / "modules.options").write_text(
               "options dwc3_msm ep_addr_rxdbg_mask=0 ep_addr_txdbg_mask=0\n"

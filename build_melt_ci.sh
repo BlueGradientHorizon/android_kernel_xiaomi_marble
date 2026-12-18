@@ -88,7 +88,11 @@ fi
 
 export PATH=$(realpath $CLANG_PATH):${PATH}
 
-export LOCALVERSION=-$(git rev-parse --short HEAD)
+if [ -n "${KERNEL_LOCALVERSION:-}" ]; then
+	export LOCALVERSION="${KERNEL_LOCALVERSION}"
+else
+	export LOCALVERSION=-$(git rev-parse --short HEAD)
+fi
 $with_ksu && {
 	while true; do
 		kversion_ksu_suffix=$(cat /dev/urandom | tr -dc 'a-zA-Z' | head -c 3)
